@@ -1,25 +1,83 @@
-import { Button } from "@/components/ui/button";
-import { Loader2 } from "lucide-react";
-import { Streamdown } from 'streamdown';
+import { trpc } from "@/lib/trpc";
+import { TRPCClientError } from "@trpc/client";
+import { ArrowLeft, ArrowUp, LogOut, MessageCircle, Plus, Search, Users, WifiOff, X } from "lucide-react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 
-/**
- * All content in this page are only for example, replace with your own feature implementation
- * When building pages, remember your instructions in Frontend Workflow, Frontend Best Practices, Design Guide and Common Pitfalls
- */
+const SESSION_KEY = "call-city-session";
+const makeToken = () => typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+const readSession = () => { try { const value = localStorage.getItem(SESSION_KEY); if (!value) return null; const parsed = JSON.parse(value) as { nickname: string; clientToken: string }; return parsed.nickname && parsed.clientToken ? parsed : null; } catch { return null; } };
+const saveSession = (session: { nickname: string; clientToken: string }) => { try { localStorage.setItem(SESSION_KEY, JSON.stringify(session)); } catch { /* storage is optional */ } };
+const clearSession = () => { try { localStorage.removeItem(SESSION_KEY); } catch { /* storage is optional */ } };
+const formatTime = (value: string | Date) => new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit" }).format(new Date(value));
+const initials = (value: string) => value.slice(0, 2).toUpperCase();
+
 export default function Home() {
-  // If theme is switchable in App.tsx, we can implement theme toggling like this:
-  // const { theme, toggleTheme } = useTheme();
+  const initial = readSession();
+  const [session, setSession] = useState(initial);
+  const [nickname, setNickname] = useState(initial?.nickname ?? "");
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [message, setMessage] = useState("");
+  const [joinError, setJoinError] = useState("");
+  const [sendError, setSendError] = useState("");
+  const [conversationError, setConversationError] = useState("");
+  const [search, setSearch] = useState("");
+  const [showNewChat, setShowNewChat] = useState(false);
+  const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
+  const [chatKind, setChatKind] = useState<"direct" | "group">("direct");
+  const [membersInput, setMembersInput] = useState("");
+  const [groupTitle, setGroupTitle] = useState("");
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const utils = trpc.useUtils();
+  const join = trpc.chat.join.useMutation();
+  const send = trpc.chat.send.useMutation();
+  const heartbeat = trpc.chat.heartbeat.useMutation();
+  const leave = trpc.chat.leave.useMutation();
+  const createConversation = trpc.chat.createConversation.useMutation();
+  const conversationsQuery = trpc.chat.conversations.useQuery({ clientToken: session?.clientToken ?? "" }, { enabled: Boolean(session), refetchInterval: 5000, retry: 1 });
+  const activePeopleQuery = trpc.chat.activePeople.useQuery({ clientToken: session?.clientToken ?? "" }, { enabled: Boolean(session), refetchInterval: 10000, retry: 1 });
+  const statsQuery = trpc.chat.stats.useQuery(undefined, { enabled: Boolean(session), refetchInterval: 10000, retry: 1 });
+  const messagesQuery = trpc.chat.messages.useQuery({ clientToken: session?.clientToken ?? "", conversationId: selectedId ?? 0 }, { enabled: Boolean(session && selectedId), refetchInterval: 2200, retry: 1 });
+  const conversations = conversationsQuery.data ?? [];
+  const selected = conversations.find(item => item.id === selectedId) ?? null;
+  const messages = messagesQuery.data ?? [];
+  const filteredConversations = conversations.filter(item => { const haystack = `${item.title ?? ""} ${item.members.join(" ")}`.toLowerCase(); return haystack.includes(search.toLowerCase()); });
+  const activePeople = activePeopleQuery.data ?? [];
 
-  return (
-    <div className="min-h-screen flex flex-col">
-      <main>
-        {/* Example: lucide-react for icons */}
-        <Loader2 className="animate-spin" />
-        Example Page
-        {/* Example: Streamdown for markdown rendering */}
-        <Streamdown>Any **markdown** content</Streamdown>
-        <Button variant="default">Example Button</Button>
-      </main>
-    </div>
-  );
+  useEffect(() => { if (!session) return; const timer = window.setInterval(() => heartbeat.mutate({ clientToken: session.clientToken }), 20000); return () => window.clearInterval(timer); }, [session, heartbeat]);
+  useEffect(() => { if (!selectedId && conversations[0]) setSelectedId(conversations[0].id); if (selectedId && !conversations.some(item => item.id === selectedId)) setSelectedId(conversations[0]?.id ?? null); }, [conversations, selectedId]);
+  useEffect(() => { if (selectedId && messagesQuery.data) bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [selectedId, messagesQuery.data]);
+  useEffect(() => { if (conversationsQuery.error?.data?.code === "UNAUTHORIZED") { clearSession(); setSession(null); setJoinError("A sessão expirou. Escolhe um nickname para voltar."); } }, [conversationsQuery.error]);
+
+  const handleJoin = async (event: FormEvent) => {
+    event.preventDefault(); const cleanNickname = nickname.trim(); setJoinError("");
+    if (cleanNickname.length < 2) { setJoinError("O nickname precisa de pelo menos 2 caracteres."); return; }
+    try { const result = await join.mutateAsync({ nickname: cleanNickname, clientToken: makeToken() }); const next = { nickname: result.nickname, clientToken: result.clientToken }; saveSession(next); setSession(next); }
+    catch (error) { setJoinError(error instanceof TRPCClientError ? error.message : "Não foi possível entrar agora. Tenta novamente."); }
+  };
+
+  const handleCreateConversation = async (event: FormEvent) => {
+    event.preventDefault(); setConversationError("");
+    const members = membersInput.split(",").map(member => member.trim()).filter(Boolean);
+    if (!members.length) { setConversationError("Escreve pelo menos um nickname."); return; }
+    if (members.some(member => member === session?.nickname)) { setConversationError("Escolhe outro nickname além do teu."); return; }
+    if (chatKind === "direct" && members.length !== 1) { setConversationError("Para conversa direta, escreve apenas um nickname."); return; }
+    if (!session) return;
+    try { const result = await createConversation.mutateAsync({ clientToken: session.clientToken, kind: chatKind, members, title: groupTitle || undefined }); await conversationsQuery.refetch(); setSelectedId(result.id); setShowNewChat(false); setMembersInput(""); setGroupTitle(""); }
+    catch (error) { setConversationError(error instanceof TRPCClientError ? error.message : "Não foi possível criar a conversa."); }
+  };
+
+  const handleSend = async (event?: FormEvent) => {
+    event?.preventDefault(); if (!session || !selectedId || !message.trim() || send.isPending) return; setSendError("");
+    try { await send.mutateAsync({ clientToken: session.clientToken, conversationId: selectedId, body: message.trim() }); setMessage(""); await utils.chat.messages.invalidate({ clientToken: session.clientToken, conversationId: selectedId }); composerRef.current?.focus(); }
+    catch (error) { setSendError(error instanceof TRPCClientError ? error.message : "Mensagem não enviada. Verifica a conexão."); }
+  };
+
+  const handleLeave = async () => { if (session) await leave.mutateAsync({ clientToken: session.clientToken }).catch(() => undefined); clearSession(); setSession(null); setSelectedId(null); setNickname(""); setShowLeaveConfirm(false); };
+  const title = selected ? (selected.kind === "direct" ? `@${selected.members.find(member => member !== session?.nickname) ?? selected.members[0]}` : selected.title ?? "Grupo") : "As tuas conversas";
+  const subtitle = selected ? (selected.kind === "direct" ? "conversa privada" : `${selected.members.length} participantes`) : "Escolhe uma conversa ou começa uma nova";
+
+  if (!session) return <main className="landing-shell"><div className="landing-glow landing-glow-one" /><div className="landing-glow landing-glow-two" /><section className="join-card" aria-labelledby="join-title"><div className="brand-lockup"><div className="brand-mark"><MessageCircle size={22} strokeWidth={2.5} /></div><span>CALL CITY</span></div><div className="join-kicker"><span className="pulse-dot" /> mensageiro para navegador</div><h1 id="join-title">Fala com quem quiseres.<br /><em>Em qualquer lugar.</em></h1><p className="join-copy">Entra com um nickname e conversa em privado com uma pessoa ou cria um grupo. Sem email, sem senha, sem complicação.</p><form className="join-form" onSubmit={handleJoin}><label htmlFor="nickname">O teu nickname</label><div className="input-wrap"><span className="input-at">@</span><input id="nickname" autoFocus value={nickname} onChange={event => setNickname(event.target.value)} placeholder="ex.: luna_azul" maxLength={20} autoComplete="off" /><span className="char-count">{nickname.length}/20</span></div>{joinError && <p className="form-error" role="alert">{joinError}</p>}<button className="primary-button" type="submit" disabled={join.isPending}>{join.isPending ? "A entrar…" : "Entrar no Call City"}<ArrowUp size={18} /></button></form><div className="join-note"><WifiOff size={14} /> O teu nickname fica guardado apenas neste dispositivo.</div><div className="city-line"><span /><span>conversa sem fronteiras</span><span /></div></section><footer className="landing-footer"><span>CALL CITY / 01</span><span>chat para navegador</span></footer></main>;
+
+  return <main className="chat-shell"><header className="chat-topbar"><div className="brand-lockup"><div className="brand-mark"><MessageCircle size={20} strokeWidth={2.5} /></div><span>CALL CITY</span></div><div className="topbar-status"><span className="pulse-dot" /> {statsQuery.data?.activeCount ?? 1} online <span className="status-divider" /> conversas privadas</div><div className="profile-chip"><span className="avatar avatar-small">{initials(session.nickname)}</span><span className="profile-name">@{session.nickname}</span><button className="icon-button" onClick={() => setShowLeaveConfirm(true)} aria-label="Sair" title="Sair"><LogOut size={17} /></button></div></header><div className="chat-layout"><aside className="chat-sidebar"><div className="sidebar-head"><div className="sidebar-label">CONVERSAS</div><button className="new-chat-button" onClick={() => setShowNewChat(true)} aria-label="Nova conversa"><Plus size={16} /></button></div><div className="search-wrap"><Search size={14} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Procurar conversa" aria-label="Procurar conversa" /></div><div className="conversation-list">{filteredConversations.map(item => { const itemTitle = item.kind === "direct" ? `@${item.members.find(member => member !== session.nickname) ?? item.members[0]}` : item.title ?? "Grupo"; return <button className={`conversation-item ${item.id === selectedId ? "selected" : ""}`} key={item.id} onClick={() => setSelectedId(item.id)}><span className={`conversation-avatar ${item.kind}`}>{item.kind === "group" ? <Users size={15} /> : initials(itemTitle.replace("@", ""))}</span><span className="conversation-copy"><strong>{itemTitle}</strong><span>{item.lastMessage?.body ?? (item.kind === "group" ? `${item.members.length} participantes` : "Começa a conversa")}</span></span><span className="conversation-time">{item.lastMessage ? formatTime(item.lastMessage.createdAt) : ""}</span></button>; })}{!filteredConversations.length && <div className="sidebar-empty"><MessageCircle size={18} /><p>Ainda não tens conversas.<br />Começa uma nova acima.</p></div>}</div><div className="sidebar-spacer" /><div className="sidebar-tip"><span className="tip-line" /><p><strong>Privado por nickname.</strong><br />Sem email, sem senha.</p></div></aside><section className="chat-panel">{selected ? <><div className="chat-heading"><div className="chat-heading-title"><button className="mobile-back" onClick={() => setSelectedId(null)} aria-label="Voltar"><ArrowLeft size={16} /></button><div className={`conversation-avatar heading-avatar ${selected.kind}`}>{selected.kind === "group" ? <Users size={17} /> : initials(title.replace("@", ""))}</div><div><div className="eyebrow">{selected.kind === "group" ? "CONVERSA DE GRUPO" : "CONVERSA DIRETA"}</div><h1>{title}</h1><p>{subtitle}</p></div></div><div className="live-badge"><span className="pulse-dot" /> ao vivo</div></div><div className="messages-window" aria-live="polite">{messagesQuery.isLoading && <div className="message-state"><div className="loading-ring" /><p>A abrir a conversa…</p></div>}{!messagesQuery.isLoading && !messages.length && <div className="message-state empty-state"><div className="empty-bubble"><MessageCircle size={24} /></div><h2>Conversa nova.</h2><p>Envia a primeira mensagem para @ {title.replace("@", "")}.</p></div>}{!messagesQuery.isLoading && messages.map(item => { const own = item.nickname === session.nickname; return <div className={`message-row ${own ? "own" : ""}`} key={item.id}><span className="avatar">{initials(item.nickname)}</span><div className="message-stack"><div className="message-meta"><strong>{own ? "Tu" : `@${item.nickname}`}</strong><time>{formatTime(item.createdAt)}</time></div><div className="message-bubble">{item.body}</div></div></div>; })}{messagesQuery.isError && <div className="connection-note"><WifiOff size={15} /> Não foi possível atualizar. A tentar novamente…</div>}<div ref={bottomRef} /></div><form className="composer" onSubmit={handleSend}><div className="composer-row"><textarea ref={composerRef} value={message} onChange={event => setMessage(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void handleSend(); } }} placeholder="Escreve uma mensagem…" maxLength={500} rows={1} aria-label="Escrever mensagem" /><button className="send-button" type="submit" disabled={send.isPending || !message.trim()} aria-label="Enviar mensagem"><ArrowUp size={20} /></button></div><div className="composer-footer"><span>Enter para enviar · Shift + Enter para nova linha</span><span>{message.length}/500</span></div>{sendError && <p className="form-error">{sendError}</p>}</form></> : <div className="conversation-welcome"><div className="welcome-mark"><MessageCircle size={28} /></div><div className="eyebrow">CALL CITY</div><h1>As tuas conversas.</h1><p>Escolhe uma conversa à esquerda ou cria uma nova para começar a falar.</p><button className="primary-button welcome-button" onClick={() => setShowNewChat(true)}><Plus size={18} /> Nova conversa</button></div>}</section></div><footer className="chat-footer"><span>CALL CITY / mensagens privadas</span><span>{activePeople.length} pessoas online agora</span></footer>{showNewChat && <div className="modal-backdrop" role="presentation" onClick={() => setShowNewChat(false)}><form className="leave-modal new-chat-modal" onSubmit={handleCreateConversation} role="dialog" aria-modal="true" aria-labelledby="new-chat-title" onClick={event => event.stopPropagation()}><button type="button" className="modal-close" onClick={() => setShowNewChat(false)} aria-label="Fechar"><X size={18} /></button><div className="modal-icon"><Plus size={22} /></div><h2 id="new-chat-title">Nova conversa</h2><div className="kind-switch"><button type="button" className={chatKind === "direct" ? "active" : ""} onClick={() => setChatKind("direct")}>Uma pessoa</button><button type="button" className={chatKind === "group" ? "active" : ""} onClick={() => setChatKind("group")}>Grupo</button></div><label className="modal-label" htmlFor="members">{chatKind === "direct" ? "Nickname da pessoa" : "Nicknames do grupo"}</label><input id="members" className="modal-input" value={membersInput} onChange={event => setMembersInput(event.target.value)} placeholder={chatKind === "direct" ? "ex.: alex" : "alex, bia, caio"} autoFocus />{chatKind === "group" && <><label className="modal-label" htmlFor="group-title">Nome do grupo <span>(opcional)</span></label><input id="group-title" className="modal-input" value={groupTitle} onChange={event => setGroupTitle(event.target.value)} placeholder="ex.: Equipa criativa" maxLength={50} /></>}{activePeople.length > 0 && <div className="online-suggestions"><span>online agora:</span>{activePeople.slice(0, 4).map(person => <button type="button" key={person.nickname} onClick={() => setMembersInput(value => chatKind === "direct" ? person.nickname : `${value ? `${value}, ` : ""}${person.nickname}`)}>@{person.nickname}</button>)}</div>}{conversationError && <p className="form-error">{conversationError}</p>}<div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setShowNewChat(false)}>Cancelar</button><button className="primary-button modal-submit" type="submit" disabled={createConversation.isPending}>{createConversation.isPending ? "A criar…" : "Criar conversa"}</button></div></form></div>}{showLeaveConfirm && <div className="modal-backdrop" role="presentation" onClick={() => setShowLeaveConfirm(false)}><div className="leave-modal" role="dialog" aria-modal="true" aria-labelledby="leave-title" onClick={event => event.stopPropagation()}><button className="modal-close" onClick={() => setShowLeaveConfirm(false)} aria-label="Fechar"><X size={18} /></button><div className="modal-icon"><LogOut size={22} /></div><h2 id="leave-title">Sair do Call City?</h2><p>O teu nickname ficará disponível. Podes voltar quando quiseres.</p><div className="modal-actions"><button className="secondary-button" onClick={() => setShowLeaveConfirm(false)}>Ficar</button><button className="danger-button" onClick={() => void handleLeave()}>Sair</button></div></div></div>}</main>;
 }

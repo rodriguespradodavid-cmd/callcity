@@ -1,0 +1,6 @@
+{
+  "routes": [
+    { "path": "/", "title": "Call City" },
+    { "path": "/404", "title": "Página não encontrada" }
+  ]
+}

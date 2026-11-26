@@ -1,14 +1,18 @@
 # Call City
 
-React / Express / tRPC / Drizzle starter, adapted from the Sandbox web-db-user template.
+Call City é uma sala de conversa pública para computadores, tablets e celulares. Cada visitante entra com um nickname, sem email ou senha, e pode trocar mensagens persistentes com outras pessoas através do backend e da base de dados do projeto.
 
-- `pnpm dev`: development server; honors `PORT` (default 3000).
-- `pnpm build` / `pnpm start`: build and serve `dist/index.js` and `dist/public/`.
-- `pnpm db:migrate`: apply checked-in migrations. `pnpm db:push`: generate and apply new schema changes.
-- `pnpm check` / `pnpm test`: types and application tests.
+## Desenvolvimento
 
-Start with the Webdev skill's default-template guide. Platform login, storage, payments and service contracts live in its shared references; read the relevant capability before extending its helper.
+```bash
+pnpm dev
+```
 
-`server/_core/publicConfig.ts` exposes only named public runtime values. Private keys stay server-side. The platform serves managed `/manus-storage/` assets; the application does not register a second proxy.
+A aplicação usa React + Vite no frontend, Express + tRPC no backend e Drizzle ORM sobre MySQL. As mensagens usam atualização automática por polling para manter diferentes dispositivos sincronizados sem exigir cadastro.
 
-Platform configuration is readable and editable through `webdev.config`. Default settings are initial values, not enforced constraints. The agent may modify the files, commands and configuration or follow the flexible guide for another stack.
+## Verificações
+
+```bash
+pnpm check
+pnpm build
+```
