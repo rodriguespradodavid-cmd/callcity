@@ -16,3 +16,7 @@ A aplicação usa React + Vite no frontend, Express + tRPC no backend e Drizzle 
 pnpm check
 pnpm build
 ```
+
+## GitHub Pages
+
+O workflow em `.github/workflows/pages.yml` publica o frontend em `https://rodriguespradodavid-cmd.github.io/callcity/`. Como o GitHub Pages é estático, as mensagens continuam a ser processadas pelo backend publicado separadamente; a variável pública `CALL_CITY_API_URL` do repositório deve apontar para esse endpoint.
