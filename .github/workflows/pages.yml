@@ -16,7 +16,7 @@ concurrency:
 
 env:
   VITE_BASE_PATH: /callcity/
-  VITE_API_BASE_URL: ${{ vars.CALL_CITY_API_URL }}
+  VITE_API_BASE_URL: https://callcity-fn5qvben.manus.space
 
 jobs:
   build:
